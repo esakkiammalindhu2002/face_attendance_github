@@ -1,122 +1,206 @@
 <?php
-// Upload api.php to the same HTTPS hosting account as your MySQL database.
-// Replace the four database settings below before deployment. Never commit real credentials.
-
-$DB_HOST = 'localhost';
-$DB_NAME = 'YOUR_DATABASE_NAME';
-$DB_USER = 'YOUR_DATABASE_USER';
-$DB_PASS = 'YOUR_DATABASE_PASSWORD';
+// Upload this file next to index.html in public_html/Face_attendance/
 
 header('Content-Type: application/json; charset=utf-8');
-header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
 
-$allowedOrigins = ['https://localhost', 'capacitor://localhost', 'http://localhost'];
-$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
-if (in_array($origin, $allowedOrigins, true)) {
-    header('Access-Control-Allow-Origin: ' . $origin);
-    header('Vary: Origin');
-}
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(204);
-    exit;
-}
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    http_response_code(405);
-    echo json_encode(['ok' => false, 'msg' => 'POST method required']);
+// DATABASE CONNECTION
+// Replace these credentials with your updated Hostinger credentials.
+// The original connection line from your uploaded file is preserved below.
+$db = new mysqli('localhost', 'u916859548_iot_project26', 'Edot@2586885', 'u916859548_iot_project26');
+
+if ($db->connect_error) {
+    error_log('Database connection failed: ' . $db->connect_error);
+    http_response_code(500);
+    echo json_encode(['ok' => false, 'msg' => 'Database connection failed']);
     exit;
 }
 
-function reply(bool $ok, string $msg, array $extra = [], int $status = 200): void {
-    http_response_code($status);
+$db->set_charset('utf8mb4');
+
+// READ REQUEST
+$data = json_decode(file_get_contents('php://input'), true);
+$action = $_GET['action'] ?? '';
+
+function reply($ok, $msg, $extra = []) {
     echo json_encode(array_merge(['ok' => $ok, 'msg' => $msg], $extra));
     exit;
 }
 
-function validFace($face): bool {
-    if (!is_array($face) || count($face) !== 128) return false;
-    foreach ($face as $value) {
-        if (!is_numeric($value) || !is_finite((float)$value)) return false;
+// Validate the 128-dimensional face descriptor used by this application.
+function validateFaceVector($face) {
+    if (!is_array($face) || count($face) !== 128) {
+        return false;
     }
+
+    foreach ($face as $value) {
+        if (!is_numeric($value) || !is_finite((float)$value)) {
+            return false;
+        }
+    }
+
     return true;
 }
 
-function faceDistance(array $a, array $b): float {
-    $sum = 0.0;
-    for ($i = 0; $i < 128; $i++) {
-        $diff = (float)$a[$i] - (float)$b[$i];
-        $sum += $diff * $diff;
+// COSINE SIMILARITY
+function cosineSimilarity(array $vecA, array $vecB): float {
+    if (count($vecA) !== 128 || count($vecB) !== 128) {
+        throw new InvalidArgumentException('Face embedding dimensions must be 128');
     }
-    return sqrt($sum);
+
+    $vecA = array_values($vecA);
+    $vecB = array_values($vecB);
+
+    $dot = 0.0;
+    $normA = 0.0;
+    $normB = 0.0;
+
+    foreach ($vecA as $i => $valA) {
+        $valA = (float)$valA;
+        $valB = (float)$vecB[$i];
+
+        $dot += $valA * $valB;
+        $normA += $valA * $valA;
+        $normB += $valB * $valB;
+    }
+
+    if ($normA == 0.0 || $normB == 0.0) {
+        throw new InvalidArgumentException('Invalid zero face embedding');
+    }
+
+    $score = $dot / (sqrt($normA) * sqrt($normB));
+    return max(-1.0, min(1.0, $score));
 }
 
-try {
-    if ($DB_NAME === 'YOUR_DATABASE_NAME' || $DB_USER === 'YOUR_DATABASE_USER' || $DB_PASS === 'YOUR_DATABASE_PASSWORD') {
-        reply(false, 'Set your database credentials in api.php first', [], 500);
+// REGISTER
+if ($action === 'register') {
+    $name = trim($data['username'] ?? '');
+    $code = trim($data['userId'] ?? '');
+    $face = $data['face'] ?? [];
+
+    if ($name === '' || $code === '') {
+        reply(false, 'Username and ID are required');
     }
 
-    $db = new mysqli($DB_HOST, $DB_USER, $DB_PASS, $DB_NAME);
-    $db->set_charset('utf8mb4');
+    if (!validateFaceVector($face)) {
+        reply(false, 'Invalid face data. Please capture your face again');
+    }
 
-    $raw = file_get_contents('php://input');
-    $data = json_decode($raw, true);
-    if (!is_array($data)) reply(false, 'Invalid JSON request', [], 400);
+    $faceJson = json_encode($face);
+    if ($faceJson === false) {
+        reply(false, 'Could not encode face data');
+    }
 
-    $action = $_GET['action'] ?? '';
-
-    if ($action === 'register') {
-        $name = trim((string)($data['username'] ?? ''));
-        $code = trim((string)($data['userId'] ?? ''));
-        $face = $data['face'] ?? null;
-        if ($name === '' || $code === '' || strlen($name) > 50 || strlen($code) > 50 || !validFace($face)) {
-            reply(false, 'Enter a valid username, ID and capture your face', [], 400);
-        }
-        $faceJson = json_encode(array_map('floatval', $face));
-        $st = $db->prepare('INSERT INTO users (username, user_code, face_vector) VALUES (?, ?, ?)');
+    try {
+        $st = $db->prepare(
+            'INSERT INTO userss (username, user_code, face_vector) VALUES (?, ?, ?)'
+        );
         $st->bind_param('sss', $name, $code, $faceJson);
-        if (!$st->execute()) {
-            if ($st->errno === 1062) reply(false, 'Username or ID is already registered', [], 409);
-            reply(false, 'Could not register user', [], 500);
-        }
+        $st->execute();
         reply(true, 'Registered successfully');
+    } catch (mysqli_sql_exception $e) {
+        if ((int)$e->getCode() === 1062) {
+            reply(false, 'Username or ID already used');
+        }
+        error_log('Registration error: ' . $e->getMessage());
+        reply(false, 'Registration failed. Please try again');
+    }
+}
+
+// LOGIN
+if ($action === 'login') {
+    $name = trim($data['username'] ?? '');
+    $code = trim($data['userId'] ?? '');
+
+    if ($name === '' || $code === '') {
+        reply(false, 'Username and ID are required');
     }
 
-    if ($action === 'login') {
-        $name = trim((string)($data['username'] ?? ''));
-        $code = trim((string)($data['userId'] ?? ''));
-        if ($name === '' || $code === '') reply(false, 'Enter username and ID', [], 400);
-        $st = $db->prepare('SELECT id, username FROM users WHERE username = ? AND user_code = ? LIMIT 1');
+    try {
+        $st = $db->prepare(
+            'SELECT id, username FROM userss WHERE username = ? AND user_code = ?'
+        );
         $st->bind_param('ss', $name, $code);
         $st->execute();
         $user = $st->get_result()->fetch_assoc();
-        if (!$user) reply(false, 'Wrong username or ID', [], 401);
-        reply(true, 'Login successful', ['user' => $user]);
+
+        if ($user) {
+            reply(true, 'Login successful', ['user' => $user]);
+        }
+
+        reply(false, 'Wrong username or ID');
+    } catch (Throwable $e) {
+        error_log('Login error: ' . $e->getMessage());
+        reply(false, 'Login failed. Please try again');
+    }
+}
+
+// ATTENDANCE
+if ($action === 'attendance') {
+    $id = (int)($data['id'] ?? 0);
+    $liveFace = $data['face'] ?? [];
+
+    if ($id <= 0) {
+        reply(false, 'Invalid user ID');
     }
 
-    if ($action === 'attendance') {
-        $id = filter_var($data['id'] ?? null, FILTER_VALIDATE_INT);
-        $face = $data['face'] ?? null;
-        if (!$id || !validFace($face)) reply(false, 'Invalid user or face data', [], 400);
+    if (!validateFaceVector($liveFace)) {
+        reply(false, 'Invalid live face data. Please scan again');
+    }
 
-        $st = $db->prepare('SELECT face_vector FROM users WHERE id = ?');
+    try {
+        // Fetch the registered face descriptor.
+        $st = $db->prepare('SELECT face_vector FROM userss WHERE id = ?');
         $st->bind_param('i', $id);
         $st->execute();
         $row = $st->get_result()->fetch_assoc();
-        if (!$row) reply(false, 'User not found', [], 404);
-        $saved = json_decode($row['face_vector'], true);
-        if (!validFace($saved)) reply(false, 'Saved face data is invalid. Please contact admin.', [], 500);
-        if (faceDistance($saved, $face) > 0.5) reply(false, 'Face does not match', [], 403);
 
-        $st = $db->prepare('INSERT IGNORE INTO face_attendance (user_id, att_date) VALUES (?, CURDATE())');
+        if (!$row) {
+            reply(false, 'User not found');
+        }
+
+        $savedFace = json_decode($row['face_vector'], true);
+
+        if (!validateFaceVector($savedFace)) {
+            reply(false, 'Registered face data is invalid');
+        }
+
+        // Compare registered and live face descriptors.
+        $similarity = cosineSimilarity($savedFace, $liveFace);
+        $threshold = 0.60; // Initial value; calibrate with real test samples.
+
+        if ($similarity < $threshold) {
+            reply(false, 'Face does not match', [
+                'similarity' => round($similarity, 4)
+            ]);
+        }
+
+        // Insert one attendance record per user per day.
+        // The unique index on (user_id, att_date) handles duplicates.
+        $st = $db->prepare(
+            'INSERT INTO face_attendance (user_id, att_date) VALUES (?, CURDATE())'
+        );
         $st->bind_param('i', $id);
         $st->execute();
-        if ($st->affected_rows === 0) reply(true, 'Attendance already registered today');
-        reply(true, 'Attendance registered successfully');
-    }
 
-    reply(false, 'Unknown action', [], 404);
-} catch (Throwable $e) {
-    // Detailed database errors are intentionally kept out of the public response.
-    error_log('Face Attendance API error: ' . $e->getMessage());
-    reply(false, 'Server error. Check the PHP error log and database settings.', [], 500);
+        reply(true, 'Attendance registered successfully', [
+            'similarity' => round($similarity, 4),
+            'user_id' => $id,
+            'date' => date('Y-m-d')
+        ]);
+
+    } catch (mysqli_sql_exception $e) {
+        if ((int)$e->getCode() === 1062) {
+            reply(true, 'Attendance already registered today');
+        }
+
+        error_log('Attendance database error: ' . $e->getMessage());
+        reply(false, 'Attendance database error. Check the server error log');
+
+    } catch (Throwable $e) {
+        error_log('Attendance verification error: ' . $e->getMessage());
+        reply(false, 'Face verification failed. Please try again');
+    }
 }
+
+reply(false, 'Unknown action');
+?>

@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Face Attendance</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#2e75b6">
+  <link rel="icon" href="icon-192.png">
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 420px; margin: auto; padding: 16px; text-align: center; }
+    video { display: none; width: 100%; border-radius: 8px; background: #000; transform: scaleX(-1); }
+    input, button { width: 100%; padding: 12px; margin: 6px 0; font-size: 16px; box-sizing: border-box; }
+    button { background: #2e75b6; color: #fff; border: 0; border-radius: 6px; }
+    .screen { display: none; }
+    #msg { color: #c0392b; min-height: 24px; }
+  </style>
+</head>
+<body>
+  <h2>Face Attendance</h2>
+
+  <!-- The camera is always visible so the face can be scanned -->
+  <video id="video" autoplay muted playsinline></video>
+  <p id="msg">Loading... please wait</p>
+
+  <!-- HOME SCREEN -->
+  <div id="home" class="screen">
+    <button onclick="show('register')">Register</button>
+    <button onclick="show('login')">Login</button>
+  </div>
+
+  <!-- REGISTER SCREEN -->
+  <div id="register" class="screen">
+    <input id="r_name" placeholder="Username">
+    <input id="r_id" placeholder="ID">
+    <button onclick="captureFace()">Capture face</button>
+    <button onclick="registerUser()">Register</button>
+    <button onclick="show('home')">Back</button>
+  </div>
+
+  <!-- LOGIN SCREEN -->
+  <div id="login" class="screen">
+    <input id="l_name" placeholder="Username">
+    <input id="l_id" placeholder="ID">
+    <button onclick="loginUser()">Login</button>
+    <button onclick="show('home')">Back</button>
+  </div>
+
+  <!-- DASHBOARD SCREEN (after login) -->
+  <div id="dashboard" class="screen">
+    <h3 id="welcome"></h3>
+    <button onclick="markAttendance()">Attendance (scan face)</button>
+    <button onclick="logout()">Logout</button>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+  <script>
+    // ---------- SETTINGS ----------
+    const API = window.APP_CONFIG && window.APP_CONFIG.API_URL;
+    if (!API || API.includes("YOUR-DOMAIN.COM")) {
+      msg.textContent = "Set your HTTPS API_URL in config.js before using the app.";
+    }
+    const MODELS = "https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights";
+
+    // ---------- VARIABLES ----------
+    let myFace = null;       // the 128 numbers of the captured face
+    let currentUser = null;  // the logged-in user
+
+    const video = document.getElementById("video");
+    const msg = document.getElementById("msg");
+
+    // ---------- HELPERS ----------
+    // Show one screen and hide the others
+    function show(name) {
+      document.querySelectorAll(".screen").forEach(s => s.style.display = "none");
+      document.getElementById(name).style.display = "block";
+      msg.textContent = "";
+      // Camera is ON only for Register and Dashboard, OFF everywhere else
+      if (name === "register" || name === "dashboard") startCamera();
+      else stopCamera();
+    }
+
+    // Send data to the PHP file and return its answer
+    async function callApi(action, data) {
+      if (!API || API.includes("YOUR-DOMAIN.COM")) {
+        throw new Error("Set the API URL in config.js first.");
+      }
+      const res = await fetch(API + "?action=" + encodeURIComponent(action), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data)
+      });
+      const result = await res.json();
+      if (!res.ok && !result.msg) throw new Error("API request failed (" + res.status + ")");
+      return result;
+    }
+
+    // ---------- CAMERA ON / OFF ----------
+    let stream = null;
+
+    async function startCamera() {
+      if (stream) return;                       // already on
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+        video.srcObject = stream;
+        video.style.display = "block";
+      } catch (e) {
+        msg.textContent = "Camera error: " + e.message + " (use https and allow the camera)";
+      }
+    }
+
+    function stopCamera() {
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());   // really turns the camera off
+        stream = null;
+      }
+      video.srcObject = null;
+      video.style.display = "none";
+    }
+
+    // Look at the camera and turn the face into 128 numbers
+    async function scanFace() {
+      if (!stream) { msg.textContent = "Camera is not ready"; return null; }
+      msg.textContent = "Scanning...";
+      if (video.readyState < 2) {
+        await new Promise(resolve => {
+          video.addEventListener("loadeddata", resolve, { once: true });
+          setTimeout(resolve, 5000);
+        });
+      }
+      const result = await faceapi
+        .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
+        .withFaceLandmarks()
+        .withFaceDescriptor();
+      if (!result) { msg.textContent = "No face found. Try again."; return null; }
+      msg.textContent = "";
+      return Array.from(result.descriptor);
+    }
+
+    // ---------- BUTTON ACTIONS ----------
+    async function captureFace() {
+      const face = await scanFace();
+      if (face) { myFace = face; msg.textContent = "Face captured ✓"; }
+    }
+
+    async function registerUser() {
+      const username = document.getElementById("r_name").value;
+      const userId = document.getElementById("r_id").value;
+      if (!username || !userId || !myFace) { msg.textContent = "Fill both boxes and capture your face"; return; }
+      try {
+        const r = await callApi("register", { username, userId, face: myFace });
+        alert(r.msg);
+        if (r.ok) { myFace = null; show("home"); }
+      } catch (e) { msg.textContent = e.message; }
+    }
+
+    async function loginUser() {
+      const username = document.getElementById("l_name").value;
+      const userId = document.getElementById("l_id").value;
+      try {
+        const r = await callApi("login", { username, userId });
+        if (!r.ok) { msg.textContent = r.msg; return; }
+        currentUser = r.user;
+        document.getElementById("welcome").textContent = "Welcome, " + currentUser.username;
+        show("dashboard");
+      } catch (e) { msg.textContent = e.message; }
+    }
+
+    async function markAttendance() {
+      const face = await scanFace();
+      if (!face) return;
+      try {
+        const r = await callApi("attendance", { id: currentUser.id, face });
+        alert(r.ok ? r.msg + " ✅" : r.msg);
+      } catch (e) { msg.textContent = e.message; }
+    }
+
+    function logout() { currentUser = null; show("home"); }
+
+    // ---------- START ----------
+    async function start() {
+      try {
+        await faceapi.nets.tinyFaceDetector.loadFromUri(MODELS);
+        await faceapi.nets.faceLandmark68Net.loadFromUri(MODELS);
+        await faceapi.nets.faceRecognitionNet.loadFromUri(MODELS);
+        show("home");
+      } catch (e) {
+        msg.textContent = "Could not load face models: " + e.message;
+      }
+    }
+    start();
+
+    // Lets the site be installed as an app
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+  </script>
+</body>
+</html>

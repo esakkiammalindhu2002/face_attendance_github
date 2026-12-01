@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,192 +7,553 @@
   <link rel="manifest" href="manifest.json">
   <meta name="theme-color" content="#2e75b6">
   <link rel="icon" href="icon-192.png">
+
   <style>
-    body { font-family: Arial, sans-serif; max-width: 420px; margin: auto; padding: 16px; text-align: center; }
-    video { display: none; width: 100%; border-radius: 8px; background: #000; transform: scaleX(-1); }
-    input, button { width: 100%; padding: 12px; margin: 6px 0; font-size: 16px; box-sizing: border-box; }
-    button { background: #2e75b6; color: #fff; border: 0; border-radius: 6px; }
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 420px;
+      margin: auto;
+      padding: 16px;
+      text-align: center;
+    }
+
+    video {
+      display: none;
+      width: 100%;
+      border-radius: 8px;
+      background: #000;
+      transform: scaleX(-1);
+    }
+
+    input, button {
+      width: 100%;
+      padding: 12px;
+      margin: 6px 0;
+      font-size: 16px;
+      box-sizing: border-box;
+    }
+
+    button {
+      background: #2e75b6;
+      color: #fff;
+      border: 0;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
     .screen { display: none; }
-    #msg { color: #c0392b; min-height: 24px; }
+
+    #msg {
+      color: #c0392b;
+      min-height: 24px;
+      overflow-wrap: anywhere;
+    }
   </style>
 </head>
+
 <body>
   <h2>Face Attendance</h2>
 
-  <!-- The camera is always visible so the face can be scanned -->
   <video id="video" autoplay muted playsinline></video>
   <p id="msg">Loading... please wait</p>
 
   <!-- HOME SCREEN -->
   <div id="home" class="screen">
-    <button onclick="show('register')">Register</button>
-    <button onclick="show('login')">Login</button>
+    <button type="button" onclick="show('register')">Register</button>
+    <button type="button" onclick="show('login')">Login</button>
   </div>
 
   <!-- REGISTER SCREEN -->
   <div id="register" class="screen">
-    <input id="r_name" placeholder="Username">
-    <input id="r_id" placeholder="ID">
-    <button onclick="captureFace()">Capture face</button>
-    <button onclick="registerUser()">Register</button>
-    <button onclick="show('home')">Back</button>
+    <input id="r_name" type="text" placeholder="Username" autocomplete="name">
+    <input id="r_id" type="text" placeholder="ID">
+    <button type="button" id="captureButton" onclick="captureFace()">Capture face</button>
+    <button type="button" id="registerButton" onclick="registerUser()">Register</button>
+    <button type="button" onclick="show('home')">Back</button>
   </div>
 
   <!-- LOGIN SCREEN -->
   <div id="login" class="screen">
-    <input id="l_name" placeholder="Username">
-    <input id="l_id" placeholder="ID">
-    <button onclick="loginUser()">Login</button>
-    <button onclick="show('home')">Back</button>
+    <input id="l_name" type="text" placeholder="Username" autocomplete="username">
+    <input id="l_id" type="text" placeholder="ID">
+    <button type="button" onclick="loginUser()">Login</button>
+    <button type="button" onclick="show('home')">Back</button>
   </div>
 
-  <!-- DASHBOARD SCREEN (after login) -->
+  <!-- DASHBOARD -->
   <div id="dashboard" class="screen">
     <h3 id="welcome"></h3>
-    <button onclick="markAttendance()">Attendance (scan face)</button>
-    <button onclick="logout()">Logout</button>
+    <button type="button" id="attendanceButton" onclick="markAttendance()">Attendance (scan face)</button>
+    <button type="button" onclick="logout()">Logout</button>
   </div>
 
-  <script src="config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
-  <script>
-    // ---------- SETTINGS ----------
-    const API = window.APP_CONFIG && window.APP_CONFIG.API_URL;
-    if (!API || API.includes("YOUR-DOMAIN.COM")) {
-      msg.textContent = "Set your HTTPS API_URL in config.js before using the app.";
-    }
-    const MODELS = "https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights";
 
-    // ---------- VARIABLES ----------
-    let myFace = null;       // the 128 numbers of the captured face
-    let currentUser = null;  // the logged-in user
+  <script>
+    // =====================================================
+    // SETTINGS
+    // =====================================================
+
+    const API = "api.php";
+    const MODELS =
+      "https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights";
+
+    // Must match the PHP API's expected 128-value descriptor.
+    const FACE_VECTOR_LENGTH = 128;
+
+    let myFace = null;
+    let currentUser = null;
+    let stream = null;
+    let modelsLoaded = false;
+    let requestInProgress = false;
 
     const video = document.getElementById("video");
     const msg = document.getElementById("msg");
 
-    // ---------- HELPERS ----------
-    // Show one screen and hide the others
-    function show(name) {
-      document.querySelectorAll(".screen").forEach(s => s.style.display = "none");
-      document.getElementById(name).style.display = "block";
-      msg.textContent = "";
-      // Camera is ON only for Register and Dashboard, OFF everywhere else
-      if (name === "register" || name === "dashboard") startCamera();
-      else stopCamera();
+    // =====================================================
+    // MESSAGE / BUTTON HELPERS
+    // =====================================================
+
+    function setMessage(message, isError = true) {
+      msg.textContent = message || "";
+      msg.style.color = isError ? "#c0392b" : "#218838";
     }
 
-    // Send data to the PHP file and return its answer
-    async function callApi(action, data) {
-      if (!API || API.includes("YOUR-DOMAIN.COM")) {
-        throw new Error("Set the API URL in config.js first.");
+    function setButtonBusy(buttonId, busy, busyText) {
+      const button = document.getElementById(buttonId);
+      if (!button) return;
+
+      if (busy) {
+        button.dataset.originalText = button.textContent;
+        button.textContent = busyText;
+        button.disabled = true;
+      } else {
+        button.textContent =
+          button.dataset.originalText || button.textContent;
+        button.disabled = false;
       }
-      const res = await fetch(API + "?action=" + encodeURIComponent(action), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data)
-      });
-      const result = await res.json();
-      if (!res.ok && !result.msg) throw new Error("API request failed (" + res.status + ")");
-      return result;
     }
 
-    // ---------- CAMERA ON / OFF ----------
-    let stream = null;
+    // =====================================================
+    // SCREEN NAVIGATION
+    // =====================================================
+
+    function show(name) {
+      document.querySelectorAll(".screen").forEach(screen => {
+        screen.style.display = "none";
+      });
+
+      const selectedScreen = document.getElementById(name);
+
+      if (!selectedScreen) {
+        setMessage("Screen not found: " + name);
+        return;
+      }
+
+      selectedScreen.style.display = "block";
+      setMessage("");
+
+      if (name === "register" || name === "dashboard") {
+        startCamera();
+      } else {
+        stopCamera();
+      }
+    }
+
+    // =====================================================
+    // API REQUEST
+    // Handles JSON responses even if the hosting server
+    // appends the MSIE/Chrome friendly-error padding comments.
+    // =====================================================
+
+    async function callApi(action, data) {
+      try {
+        const response = await fetch(
+          API + "?action=" + encodeURIComponent(action),
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json"
+            },
+            body: JSON.stringify(data),
+            cache: "no-store"
+          }
+        );
+
+        const responseText = await response.text();
+
+        // Extract the JSON object from the response.
+        // This allows harmless HTML comments after the JSON.
+        const firstBrace = responseText.indexOf("{");
+        const lastBrace = responseText.lastIndexOf("}");
+
+        if (
+          firstBrace === -1 ||
+          lastBrace === -1 ||
+          lastBrace < firstBrace
+        ) {
+          console.error("Unexpected API response:", responseText);
+          throw new Error(
+            "Server returned an invalid response (HTTP " +
+            response.status + "). Check api.php and hosting errors."
+          );
+        }
+
+        let result;
+
+        try {
+          result = JSON.parse(
+            responseText.substring(firstBrace, lastBrace + 1)
+          );
+        } catch (parseError) {
+          console.error("API JSON parsing error:", parseError);
+          console.error("API response:", responseText);
+          throw new Error("Could not read the server response");
+        }
+
+        if (!response.ok) {
+          throw new Error(
+            result.msg || "Server request failed (HTTP " + response.status + ")"
+          );
+        }
+
+        return result;
+
+      } catch (error) {
+        console.error("API request error:", error);
+
+        return {
+          ok: false,
+          msg: error.message || "Unable to connect to the server"
+        };
+      }
+    }
+
+    // =====================================================
+    // CAMERA ON / OFF
+    // =====================================================
 
     async function startCamera() {
-      if (stream) return;                       // already on
+      if (stream) return;
+
+      if (!navigator.mediaDevices ||
+          !navigator.mediaDevices.getUserMedia) {
+        setMessage("Camera is unavailable. Open the site using HTTPS.");
+        return;
+      }
+
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: "user"
+          }
+        });
+
         video.srcObject = stream;
         video.style.display = "block";
-      } catch (e) {
-        msg.textContent = "Camera error: " + e.message + " (use https and allow the camera)";
+
+        await new Promise((resolve, reject) => {
+          if (video.readyState >= 2) {
+            resolve();
+            return;
+          }
+
+          video.onloadedmetadata = resolve;
+          video.onerror = reject;
+        });
+
+        await video.play();
+
+      } catch (error) {
+        console.error("Camera error:", error);
+        stopCamera();
+
+        setMessage(
+          "Camera error: " + error.message +
+          ". Allow camera access and use HTTPS."
+        );
       }
     }
 
     function stopCamera() {
       if (stream) {
-        stream.getTracks().forEach(t => t.stop());   // really turns the camera off
+        stream.getTracks().forEach(track => track.stop());
         stream = null;
       }
+
+      video.pause();
       video.srcObject = null;
       video.style.display = "none";
     }
 
-    // Look at the camera and turn the face into 128 numbers
+    // =====================================================
+    // FACE SCANNING
+    // =====================================================
+
     async function scanFace() {
-      if (!stream) { msg.textContent = "Camera is not ready"; return null; }
-      msg.textContent = "Scanning...";
-      if (video.readyState < 2) {
-        await new Promise(resolve => {
-          video.addEventListener("loadeddata", resolve, { once: true });
-          setTimeout(resolve, 5000);
-        });
+      if (!modelsLoaded) {
+        setMessage("Face models are still loading. Please wait.");
+        return null;
       }
-      const result = await faceapi
-        .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions())
-        .withFaceLandmarks()
-        .withFaceDescriptor();
-      if (!result) { msg.textContent = "No face found. Try again."; return null; }
-      msg.textContent = "";
-      return Array.from(result.descriptor);
+
+      if (!stream || video.readyState < 2) {
+        setMessage("Camera is not ready. Please wait and try again.");
+        return null;
+      }
+
+      try {
+        setMessage("Scanning face...", false);
+
+        const result = await faceapi
+          .detectSingleFace(
+            video,
+            new faceapi.TinyFaceDetectorOptions()
+          )
+          .withFaceLandmarks()
+          .withFaceDescriptor();
+
+        if (!result) {
+          setMessage("No face found. Look at the camera and try again.");
+          return null;
+        }
+
+        const descriptor = Array.from(result.descriptor);
+
+        if (descriptor.length !== FACE_VECTOR_LENGTH) {
+          setMessage("Invalid face descriptor. Please scan again.");
+          return null;
+        }
+
+        setMessage("Face scanned successfully.", false);
+        return descriptor;
+
+      } catch (error) {
+        console.error("Face scanning error:", error);
+        setMessage("Face scanning failed: " + error.message);
+        return null;
+      }
     }
 
-    // ---------- BUTTON ACTIONS ----------
+    // =====================================================
+    // REGISTER
+    // =====================================================
+
     async function captureFace() {
       const face = await scanFace();
-      if (face) { myFace = face; msg.textContent = "Face captured ✓"; }
+
+      if (face) {
+        myFace = face;
+        setMessage("Face captured successfully ✓", false);
+      }
     }
 
     async function registerUser() {
-      const username = document.getElementById("r_name").value;
-      const userId = document.getElementById("r_id").value;
-      if (!username || !userId || !myFace) { msg.textContent = "Fill both boxes and capture your face"; return; }
+      if (requestInProgress) return;
+
+      const username =
+        document.getElementById("r_name").value.trim();
+
+      const userId =
+        document.getElementById("r_id").value.trim();
+
+      if (!username || !userId) {
+        setMessage("Enter both username and ID.");
+        return;
+      }
+
+      if (!myFace) {
+        setMessage("Please capture your face first.");
+        return;
+      }
+
+      requestInProgress = true;
+      setButtonBusy("registerButton", true, "Registering...");
+
       try {
-        const r = await callApi("register", { username, userId, face: myFace });
-        alert(r.msg);
-        if (r.ok) { myFace = null; show("home"); }
-      } catch (e) { msg.textContent = e.message; }
+        const result = await callApi("register", {
+          username: username,
+          userId: userId,
+          face: myFace
+        });
+
+        if (!result.ok) {
+          setMessage(result.msg);
+          alert(result.msg);
+          return;
+        }
+
+        alert(result.msg);
+        myFace = null;
+
+        document.getElementById("r_name").value = "";
+        document.getElementById("r_id").value = "";
+
+        show("home");
+
+      } finally {
+        requestInProgress = false;
+        setButtonBusy("registerButton", false);
+      }
     }
+
+    // =====================================================
+    // LOGIN
+    // =====================================================
 
     async function loginUser() {
-      const username = document.getElementById("l_name").value;
-      const userId = document.getElementById("l_id").value;
+      if (requestInProgress) return;
+
+      const username =
+        document.getElementById("l_name").value.trim();
+
+      const userId =
+        document.getElementById("l_id").value.trim();
+
+      if (!username || !userId) {
+        setMessage("Enter username and ID.");
+        return;
+      }
+
+      requestInProgress = true;
+
       try {
-        const r = await callApi("login", { username, userId });
-        if (!r.ok) { msg.textContent = r.msg; return; }
-        currentUser = r.user;
-        document.getElementById("welcome").textContent = "Welcome, " + currentUser.username;
+        setMessage("Logging in...", false);
+
+        const result = await callApi("login", {
+          username: username,
+          userId: userId
+        });
+
+        if (!result.ok) {
+          setMessage(result.msg);
+          return;
+        }
+
+        currentUser = result.user;
+
+        document.getElementById("welcome").textContent =
+          "Welcome, " + currentUser.username;
+
         show("dashboard");
-      } catch (e) { msg.textContent = e.message; }
+
+      } finally {
+        requestInProgress = false;
+      }
     }
+
+    // =====================================================
+    // MARK ATTENDANCE
+    // =====================================================
 
     async function markAttendance() {
+      if (requestInProgress) return;
+
+      if (!currentUser || !currentUser.id) {
+        setMessage("Please login first.");
+        return;
+      }
+
       const face = await scanFace();
+
       if (!face) return;
+
+      requestInProgress = true;
+      setButtonBusy("attendanceButton", true, "Verifying...");
+
       try {
-        const r = await callApi("attendance", { id: currentUser.id, face });
-        alert(r.ok ? r.msg + " ✅" : r.msg);
-      } catch (e) { msg.textContent = e.message; }
+        setMessage("Verifying face and marking attendance...", false);
+
+        const result = await callApi("attendance", {
+          id: currentUser.id,
+          face: face
+        });
+
+        if (result.ok) {
+          let successMessage = result.msg;
+
+          if (result.similarity !== undefined) {
+            successMessage +=
+              "\nSimilarity: " + result.similarity;
+          }
+
+          setMessage(result.msg, false);
+          alert(successMessage);
+
+        } else {
+          setMessage(result.msg);
+          alert("Attendance failed: " + result.msg);
+        }
+
+      } finally {
+        requestInProgress = false;
+        setButtonBusy("attendanceButton", false);
+      }
     }
 
-    function logout() { currentUser = null; show("home"); }
+    // =====================================================
+    // LOGOUT
+    // =====================================================
 
-    // ---------- START ----------
+    function logout() {
+      currentUser = null;
+      myFace = null;
+
+      document.getElementById("l_name").value = "";
+      document.getElementById("l_id").value = "";
+
+      stopCamera();
+      show("home");
+    }
+
+    // =====================================================
+    // LOAD FACE MODELS
+    // =====================================================
+
     async function start() {
       try {
+        setMessage("Loading face recognition models...", false);
+
         await faceapi.nets.tinyFaceDetector.loadFromUri(MODELS);
         await faceapi.nets.faceLandmark68Net.loadFromUri(MODELS);
         await faceapi.nets.faceRecognitionNet.loadFromUri(MODELS);
+
+        modelsLoaded = true;
+
+        setMessage("Face models loaded successfully.", false);
         show("home");
-      } catch (e) {
-        msg.textContent = "Could not load face models: " + e.message;
+
+      } catch (error) {
+        console.error("Model loading error:", error);
+
+        setMessage(
+          "Could not load face models: " + error.message +
+          ". Check your internet connection."
+        );
       }
     }
-    start();
 
-    // Lets the site be installed as an app
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+    // =====================================================
+    // SERVICE WORKER
+    // =====================================================
+
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("sw.js")
+          .catch(error => {
+            console.error("Service worker registration failed:", error);
+          });
+      });
+    }
+
+    // Start application
+    start();
   </script>
 </body>
 </html>

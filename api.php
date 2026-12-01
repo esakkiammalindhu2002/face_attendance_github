@@ -38,7 +38,7 @@ try {
     $db = new mysqli(
         'localhost',
         'u916859548_iot_project26',
-        'YOUR_NEW_DATABASE_PASSWORD',
+        'Edot@2586885',
         'u916859548_iot_project26'
     );
 
